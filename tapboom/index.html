@@ -1208,6 +1208,14 @@ body.dark .coins { color: #F0C64B; }
   color: var(--ink);
   font-variant-numeric: tabular-nums;
 }
+.switching { margin: 14px 0 12px; padding: 14px 14px 12px; border: 1px solid var(--panel-line); border-radius: 16px; text-align: left; font-size: 13.5px; line-height: 1.4; }
+.switching h3 { margin: 0 0 8px !important; font-size: 15px; }
+.switching .sw { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; gap: 5px 12px; align-items: baseline; }
+.switching .sw span { color: var(--ink-soft); }
+.switching .sw b { text-align: right; font-variant-numeric: tabular-nums; }
+.switching .sw .cost { padding-top: 7px; border-top: 1px solid var(--panel-line); }
+.switching .sw span.cost { color: inherit; font-weight: 700; }
+.switching .foot { margin: 9px 0 0; font-size: 12px; color: var(--ink-soft); }
 .praiselines { list-style: none; margin: 0 0 10px; padding: 0; text-align: center; }
 .praiselines li { font-size: 13.5px; color: var(--ink-soft); padding: 2px 0; }
 .card p.coinline {
@@ -1490,6 +1498,7 @@ body.dark .tickets { color: #9BC8F0; }
       <p><b>Play tickets</b> pay for rounds: one ticket covers three rounds, you hold up to 24, and one comes back every hour whether the game is open or not. Your first Daily Challenge each day is always free — the leaderboard is never pay-to-enter.</p>
       <p>A large, faint <b>globe</b> drains in the middle of the board for the last two seconds before anything changes — an indicator, the background rule, or the play mode. It carries no numbers; it is there to be seen out of the corner of your eye.</p>
       <p><b>The Daily Challenge</b> is one 60-second round on a board seeded from today's date, so everyone plays exactly the same thing. Finish in the top ten and take up to 10 coins. Coins buy sounds and palettes in the shop.</p>
+      <p><b>Your switching.</b> The game times your first tap after a rule changes and compares it with your first tap after an ordinary moment when nothing changed. The difference is what a change costs you, in time and in accuracy. It is a reading of your own play, not a test, and it stays on this device.</p>
       <canvas id="demo" class="demo" aria-hidden="true"></canvas>
       <button class="btn primary" id="btnHowBack">Back</button>
     </div>
@@ -1556,6 +1565,7 @@ body.dark .tickets { color: #9BC8F0; }
         <li><span>Gates opened</span><b id="rsGates">0</b></li>
         <li><span>Correct / wrong</span><b id="rsTaps">0 / 0</b></li>
       </ul>
+      <div class="switching" id="rsSwitch"></div>
       <button class="btn primary" id="btnAgain">Play again</button>
       <button class="btn" id="btnRsSave" hidden>Keep your progress · sign in</button>
       <button class="btn" id="btnMenu">Main menu</button>
@@ -1572,6 +1582,7 @@ body.dark .tickets { color: #9BC8F0; }
       <p class="coinline" id="drCoins">◎ +0 coins</p>
       <p class="goal" id="drGoal"></p>
       <ol class="lboard mini" id="drBoard"></ol>
+      <div class="switching" id="drSwitch"></div>
       <button class="btn primary" id="btnDrRetry">Try again today</button>
       <button class="btn" id="btnDrSave" hidden>Put your score on the board · sign in</button>
       <button class="btn" id="btnDrBoard">Full leaderboard</button>
@@ -1665,7 +1676,7 @@ body.dark .tickets { color: #9BC8F0; }
 // Pure data + a deterministic RNG. Safe to import in Node (no DOM access at import time
 // beyond a guarded `location` read) so tests can use it.
 
-const VERSION = '1.4.1';
+const VERSION = '1.5.0';
 
 const QUERY = (typeof location !== 'undefined' && location.search)
   ? new URLSearchParams(location.search)
@@ -4723,6 +4734,125 @@ function resetHistory() {
 }
 
 
+// ---- switching.js ------------------------------------------------
+// TapBoom — what a rule change costs you.
+//
+// The switch cost is the difference between the first tap after a rule change
+// and the first tap after an ordinary moment while the rule is holding. The
+// gaps between taps cannot be compared directly: a long gap is more likely to
+// have a change land inside it, so gaps with a change in them look slow even
+// for a player who pays no cost at all. So the meter also drops "holding"
+// marks at random moments, and times the next tap from those the same way.
+// Both sorts of mark are opened only when nothing else is due to change before
+// the answer is in, and a mark nobody answers in time still counts, as slow:
+// dropping either kind would quietly throw away the slow answers.
+//
+// It only watches. It never touches the seeded generator (the Daily must be the
+// same board for everyone), the score, or the grace after a change. Its numbers
+// stay in this browser and are not part of an account.
+
+const SWITCH_KEY = 'tapboom.switch.v1';
+const SWITCH = {
+  KEEP: 100,          // the reading covers this many of the latest marks of each sort
+  MIN: 12,            // right taps of each sort before anything is shown
+  STEADY: 30,         // ... and before it stops being called an early reading
+  COMMITTED_MS: 200,  // a wrong tap sooner than this was already on its way: not an error
+  HORIZON_MS: 2000,   // an answer is a tap within this long
+  AWAY_MS: 8000,      // no tap at all for this long is a pause, not a slow answer
+  SETTLED_MS: 1500,   // how long a rule must have held before a holding mark
+  GAP_MS: [200, 1600],
+};
+
+class SwitchMeter {
+  constructor(clock, random) {
+    this.clock = clock || (() => performance.now());
+    this.random = random || Math.random;
+    this.fresh = [];                 // [sort, ms, right] waiting to be saved
+    this.stop();
+  }
+  /** Forget the open mark: paused, between rounds, or a power is running. */
+  stop() { this.mark = null; this.changedAt = null; this.settledFrom = this.clock(); this.next(this.settledFrom + SWITCH.SETTLED_MS); }
+  next(from) { this.nextHold = from + SWITCH.GAP_MS[0] + this.random() * (SWITCH.GAP_MS[1] - SWITCH.GAP_MS[0]); }
+  /** The rule has just become a different one. */
+  change() { this.mark = null; this.changedAt = this.settledFrom = this.clock(); this.next(this.changedAt + SWITCH.SETTLED_MS); }
+  /** Every frame of play. `quietMs` is how long until the next change is due. */
+  tick(quietMs) {
+    const t = this.clock(), clear = quietMs >= SWITCH.HORIZON_MS;
+    if (this.changedAt !== null) {
+      if (clear) this.mark = { sort: 'c', t: this.changedAt };
+      this.changedAt = null;
+    }
+    if (this.mark && t - this.mark.t > SWITCH.AWAY_MS) { this.mark = null; this.next(t); }
+    if (!this.mark && clear && t >= this.nextHold && t - this.settledFrom >= SWITCH.SETTLED_MS) this.mark = { sort: 'h', t };
+  }
+  /** A judged tap. Saved as [sort, ms, answer]: 1 right, 0 wrong, 2 not in time. */
+  tap(right) {
+    const t = this.clock();
+    const m = this.mark || (this.changedAt !== null ? { sort: 'c', t: this.changedAt } : null);
+    if (!m) return;
+    const ms = t - m.t;
+    this.mark = null; this.changedAt = null;
+    this.next(Math.max(t, this.settledFrom + SWITCH.SETTLED_MS));
+    if (ms > SWITCH.HORIZON_MS) this.fresh.push([m.sort, SWITCH.HORIZON_MS, 2]);
+    else if (right || ms >= SWITCH.COMMITTED_MS) this.fresh.push([m.sort, Math.round(ms), right ? 1 : 0]);
+  }
+  take() { const f = this.fresh; this.fresh = []; return f; }
+}
+
+function medianOf(list) {
+  if (!list.length) return 0;
+  const a = list.slice().sort((x, y) => x - y), m = a.length >> 1;
+  return a.length % 2 ? a[m] : (a[m - 1] + a[m]) / 2;
+}
+
+/** The reading from saved marks: { ready, early, need, changes, change, hold, costMs, costPts }. */
+function switchReading(data) {
+  const side = (list) => {
+    const right = list.filter((x) => x[1] === 1).length, wrong = list.filter((x) => x[1] === 0).length;
+    return { n: list.length, right, ms: medianOf(list.filter((x) => x[1] !== 0).map((x) => x[0])),
+      pct: right + wrong ? (right / (right + wrong)) * 100 : 0 };
+  };
+  const c = side(data.c), h = side(data.h);
+  // How far the cost could be off by luck alone: redraw the same marks many times.
+  let margin = 0;
+  if (Math.min(c.right, h.right) >= SWITCH.MIN) {
+    const times = (l) => l.filter((x) => x[1] !== 0).map((x) => x[0]), tc = times(data.c), th = times(data.h), out = [];
+    const draw = (l) => medianOf(l.map(() => l[Math.floor(Math.random() * l.length)]));
+    for (let i = 0; i < 200; i++) out.push(draw(tc) - draw(th));
+    out.sort((x, y) => x - y);
+    margin = (out[189] - out[10]) / 2;
+  }
+  return { ready: Math.min(c.right, h.right) >= SWITCH.MIN, early: Math.min(c.right, h.right) < SWITCH.STEADY,
+    need: Math.max(1, SWITCH.MIN - Math.min(c.right, h.right)), changes: c.n, change: c, hold: h,
+    costMs: c.ms - h.ms, margin, costPts: Math.round(h.pct) - Math.round(c.pct) };
+}
+
+let switchMem = null;
+function loadSwitch() {
+  if (switchMem) return switchMem;
+  let v = null;
+  try { v = JSON.parse(localStorage.getItem(SWITCH_KEY) || 'null'); } catch (e) { v = null; }
+  const clean = (a) => (Array.isArray(a) ? a.filter((x) => Array.isArray(x) && x[0] >= 0).slice(-SWITCH.KEEP) : []);
+  switchMem = { c: clean(v && v.c), h: clean(v && v.h), first: v && typeof v.first === 'number' ? v.first : null };
+  return switchMem;
+}
+/** Save what the meter has gathered and return the reading. */
+function saveSwitch(meter) {
+  const d = loadSwitch();
+  for (const [sort, ms, right] of meter.take()) d[sort].push([ms, right]);
+  d.c = d.c.slice(-SWITCH.KEEP); d.h = d.h.slice(-SWITCH.KEEP);
+  const reading = switchReading(d);
+  reading.first = d.first;
+  if (d.first === null && reading.ready && !reading.early) d.first = Math.round(reading.costMs);
+  try { localStorage.setItem(SWITCH_KEY, JSON.stringify(d)); } catch (e) { /* private mode */ }
+  return reading;
+}
+function resetSwitch() {
+  switchMem = null;
+  try { localStorage.removeItem(SWITCH_KEY); } catch (e) {}
+}
+
+
 // ---- praise.js ---------------------------------------------------
 // TapBoom — the praise engine.
 //
@@ -6040,6 +6170,7 @@ class Game {
     this.pieces = new Pool(CONFIG.MAX_LIVE_PIECES + 48, makePiece);
     this.particles = new Pool(CONFIG.MAX_PARTICLES, makeParticle);
     this.token = makeToken();
+    this.meter = new SwitchMeter();        // watches how long the first tap after a change takes
     this.floaters = [];
     for (let i = 0; i < 28; i++) this.floaters.push({ active: false, x: 0, y: 0, vy: 0, text: '', color: '#fff', life: 0, maxLife: 900, size: 18 });
 
@@ -6617,6 +6748,7 @@ class Game {
     this.openGrace();                       // snapshot the OLD rule, before it goes
     arr.length = 0;
     for (const v of next) arr.push(v);
+    if (!sameSet(arr, this.grace.indicators[key])) this.meter.change();
     this.refillQueue(kind);
     this.dial[key] = 1;
     this.indicatorPulse[kind] = 1;
@@ -6641,6 +6773,7 @@ class Game {
   flipMode(fromToken) {
     this.openGrace();
     this.mode = this.mode === 'allow' ? 'forbid' : 'allow';
+    this.meter.change();
     this.retargetGround(260);
     this.modeBanner = 1;
     this.modeBannerText = this.mode === 'allow' ? 'ALLOW' : 'FORBID';
@@ -7077,6 +7210,7 @@ class Game {
     // most latency-sensitive action in the game. A SLASH is armed only when the
     // tap was CORRECT; drag on from there and the trail becomes the beam.
     const wasCorrect = judgeTap(hit, this.indicators, this.mode) === 'correct';
+    if (!this.inLesson) this.meter.tap(wasCorrect);
     this.resolveTap(hit);
     if (wasCorrect && this.slashReady) {
       this.slash.drawing = true;
@@ -7531,12 +7665,14 @@ class Game {
     }
 
     if (this.phase === 'intermission') {
+      this.meter.stop();
       this.phaseTimer -= dtMs;
       this.updateParticles(dt, dtMs);
       if (this.phaseTimer <= 0) this.advanceAfterIntermission();
       return;
     }
 
+    if (this.phase !== 'playing' || this.paused || this.inLesson) this.meter.stop();
     if (this.phase !== 'playing' || this.paused) return;
 
     // The lesson: pieces drift and pop, and the script watches for its cue.
@@ -7555,6 +7691,10 @@ class Game {
     if (this.fx.double > 0) this.fx.double = Math.max(0, this.fx.double - dtMs);
     if (this.fx.sweep > 0) this.fx.sweep = Math.max(0, this.fx.sweep - dtMs);
     if (this.slash.cooldown > 0) this.slash.cooldown = Math.max(0, this.slash.cooldown - dtMs);
+
+    // A frozen, slowed or sweeping board is not an ordinary moment: no marks.
+    if (this.fx.freeze > 0 || this.fx.slow > 0 || this.fx.sweep > 0) this.meter.stop();
+    else this.meter.tick(Math.min(this.shapeTimer, this.colorTimer, this.modeTimer, this.variantTimer));
 
     // Play-mode timer. FREEZE holds it along with the indicators: the token
     // stops the rules moving, and the play mode is part of the rules.
@@ -8619,7 +8759,31 @@ let menuExpanded = false;
 
 // ------------------------------------------------------------- rounds
 
+const secs2 = (ms) => (ms / 1000).toFixed(2) + '\u00A0s';
+const signed = (ms) => (ms < 0 ? '\u2212' : '+') + secs2(Math.abs(ms));
+
+/** What a rule change costs, on a results card. */
+function renderSwitching(node, r) {
+  node.textContent = '';
+  node.appendChild(elt('h3', '', 'Your switching'));
+  if (!r.ready) {
+    node.appendChild(elt('p', 'foot', 'About ' + r.need + ' more rule ' + (r.need === 1 ? 'change' : 'changes') +
+      ' and this will show what a change costs you in speed and accuracy.'));
+    return;
+  }
+  const g = elt('div', 'sw');
+  const row = (label, a, b, cls) => { g.appendChild(elt('span', cls || '', label)); g.appendChild(elt('b', cls || '', a)); g.appendChild(elt('b', cls || '', b)); };
+  row('While the rule holds', secs2(r.hold.ms), Math.round(r.hold.pct) + '%');
+  row('Just after it changes', secs2(r.change.ms), Math.round(r.change.pct) + '%');
+  row('A change costs you', signed(r.costMs), (r.costPts < 0 ? '+' : r.costPts > 0 ? '\u2212' : '') + Math.abs(r.costPts) + (Math.abs(r.costPts) === 1 ? ' point' : ' points'), 'cost');
+  node.appendChild(g);
+  let foot = (r.early ? 'Early reading, from ' : 'From your last ') + r.changes + ' rule changes, give or take ' + secs2(r.margin) + '. Time is to your next right tap.';
+  if (!r.early && r.first !== null) foot += ' Your first full reading was ' + signed(r.first) + '.';
+  node.appendChild(elt('p', 'foot', foot + ' Kept only on this device.'));
+}
+
 function showIntermission() {
+  saveSwitch(game.meter);
   const s = game.roundSummary;
   const ctx = historyContext('campaign');
   const praise = computePraise({
@@ -8735,6 +8899,7 @@ function finishRun() {
   el.rsLevel.textContent = s.level + ' \u00B7 ' + mineralFor(s.level - 1).name;
   el.rsGates.textContent = String(game.levelIndex + (finished ? 1 : 0));
   el.rsTaps.textContent = s.correct + ' / ' + s.wrong;
+  renderSwitching($('rsSwitch'), saveSwitch(game.meter));
   el.rsCoins.hidden = coins <= 0;
   el.rsCoins.textContent = '◎ +' + coins + (coins === 1 ? ' coin' : ' coins');
   el.bestLine.textContent = 'Best: ' + fmt(best.best.score) + ' · level ' + best.best.level;
@@ -8780,6 +8945,7 @@ async function finishDaily() {
   el.drCoins.textContent = '◎ …';
   el.drBoard.innerHTML = '';
   renderLines(el.drLines, []);
+  renderSwitching($('drSwitch'), saveSwitch(game.meter));
   syncAcctChrome();
   showScreen('dailyresult');
   countUp(el.drScore, s.score, 1000);
@@ -9056,7 +9222,7 @@ $('btnResetScores').addEventListener('click', () => {
     if (!window.confirm('Reset this device? You will be signed out here first, so your account keeps its progress. Sign in again any time to bring it back.')) return;
     acct.signOut();
   }
-  resetAll(); resetWallet(); resetHistory(); resetTickets();
+  resetAll(); resetWallet(); resetHistory(); resetSwitch(); resetTickets();
   tickets = loadTickets();
   wallet = loadWallet();
   identity = loadIdentity();
