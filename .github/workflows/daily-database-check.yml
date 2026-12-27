@@ -1,12 +1,29 @@
 name: Daily database check
 
-# Makes a few read-only requests to the Lucid Lux database once a day.
+# Makes a few read-only requests to the Lucid Lux database twice a day.
 # It keeps the free Supabase project from being paused for inactivity,
 # and fails (GitHub emails the owner) if the database stops answering.
 # https://supabase.com/docs/guides/platform/free-project-pausing
+#
+# The cycle is 14 checks, two a day for seven days. The day is divided into
+# 14 evenly spaced points, and each check in the cycle uses a different one.
+# Times are Coordinated Universal Time.
 on:
   schedule:
-    - cron: "23 17 * * *"
+    - cron: "17 0 * * 0"  # Sunday, point 1 of 14
+    - cron: "17 12 * * 0"  # Sunday, point 8 of 14
+    - cron: "0 2 * * 1"  # Monday, point 2 of 14
+    - cron: "0 14 * * 1"  # Monday, point 9 of 14
+    - cron: "43 3 * * 2"  # Tuesday, point 3 of 14
+    - cron: "43 15 * * 2"  # Tuesday, point 10 of 14
+    - cron: "26 5 * * 3"  # Wednesday, point 4 of 14
+    - cron: "26 17 * * 3"  # Wednesday, point 11 of 14
+    - cron: "8 7 * * 4"  # Thursday, point 5 of 14
+    - cron: "8 19 * * 4"  # Thursday, point 12 of 14
+    - cron: "51 8 * * 5"  # Friday, point 6 of 14
+    - cron: "51 20 * * 5"  # Friday, point 13 of 14
+    - cron: "34 10 * * 6"  # Saturday, point 7 of 14
+    - cron: "34 22 * * 6"  # Saturday, point 14 of 14
   workflow_dispatch:
 
 permissions: {}
@@ -19,7 +36,7 @@ jobs:
       - name: Ask the database a few read-only questions
         env:
           URL: https://tsbazrbdkojzhnglakcv.supabase.co
-          KEY: sb_publishable_vh7FTPtBkkg-RKyePDgfeA_nqIc-8py # public key, already in the games' pages
+          KEY: sb_publishable_vh7FTPtBkkg-RKyePDgfeA_nqIc-8py # public key, not a secret
         run: |
           set -euo pipefail
           ask() {
