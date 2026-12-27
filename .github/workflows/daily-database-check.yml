@@ -1,0 +1,35 @@
+name: Daily database check
+
+# Makes a few read-only requests to the Lucid Lux database once a day.
+# It keeps the free Supabase project from being paused for inactivity,
+# and fails (GitHub emails the owner) if the database stops answering.
+# https://supabase.com/docs/guides/platform/free-project-pausing
+on:
+  schedule:
+    - cron: "23 17 * * *"
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Ask the database a few read-only questions
+        env:
+          URL: https://tsbazrbdkojzhnglakcv.supabase.co
+          KEY: sb_publishable_vh7FTPtBkkg-RKyePDgfeA_nqIc-8py # public key, already in the games' pages
+        run: |
+          set -euo pipefail
+          ask() {
+            curl --fail-with-body -sS --max-time 30 --retry 3 --retry-all-errors --retry-delay 10 \
+              -o /dev/null -w "$1 %{http_code}\n" \
+              -H "apikey: $KEY" -H "Content-Type: application/json" \
+              -A "daily-database-check (GitHub Actions)" \
+              -d "$2" "$URL/rest/v1/rpc/$1"
+          }
+          ask ll_badges '{"p_game":"tapboom"}'
+          ask ll_hall_of_fame '{"p_game":"tapboom"}'
+          ask ll_badges '{"p_game":"batduko"}'
+          ask ll_hall_of_fame '{"p_game":"batduko"}'
