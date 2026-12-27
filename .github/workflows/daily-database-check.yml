@@ -5,25 +5,27 @@ name: Daily database check
 # and fails (GitHub emails the owner) if the database stops answering.
 # https://supabase.com/docs/guides/platform/free-project-pausing
 #
-# The cycle is 14 checks, two a day for seven days. The day is divided into
-# 14 evenly spaced points, and each check in the cycle uses a different one.
+# One cycle is 14 checks: two a day for seven days, each at a different one of
+# 14 evenly spaced times. After 28 cycles the times are dealt out again in a
+# new order, by the same rule. GitHub wakes this at all 14 times every day;
+# the first step decides whether the time belongs to today.
 # Times are Coordinated Universal Time.
 on:
   schedule:
-    - cron: "17 0 * * 0"  # Sunday, point 1 of 14
-    - cron: "17 12 * * 0"  # Sunday, point 8 of 14
-    - cron: "0 2 * * 1"  # Monday, point 2 of 14
-    - cron: "0 14 * * 1"  # Monday, point 9 of 14
-    - cron: "43 3 * * 2"  # Tuesday, point 3 of 14
-    - cron: "43 15 * * 2"  # Tuesday, point 10 of 14
-    - cron: "26 5 * * 3"  # Wednesday, point 4 of 14
-    - cron: "26 17 * * 3"  # Wednesday, point 11 of 14
-    - cron: "8 7 * * 4"  # Thursday, point 5 of 14
-    - cron: "8 19 * * 4"  # Thursday, point 12 of 14
-    - cron: "51 8 * * 5"  # Friday, point 6 of 14
-    - cron: "51 20 * * 5"  # Friday, point 13 of 14
-    - cron: "34 10 * * 6"  # Saturday, point 7 of 14
-    - cron: "34 22 * * 6"  # Saturday, point 14 of 14
+    - cron: "17 0 * * *"
+    - cron: "0 2 * * *"
+    - cron: "43 3 * * *"
+    - cron: "26 5 * * *"
+    - cron: "8 7 * * *"
+    - cron: "51 8 * * *"
+    - cron: "34 10 * * *"
+    - cron: "17 12 * * *"
+    - cron: "0 14 * * *"
+    - cron: "43 15 * * *"
+    - cron: "26 17 * * *"
+    - cron: "8 19 * * *"
+    - cron: "51 20 * * *"
+    - cron: "34 22 * * *"
   workflow_dispatch:
 
 permissions: {}
@@ -33,7 +35,41 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
+      - name: Is a check due at this time today?
+        id: gate
+        env:
+          CRON: ${{ github.event.schedule }}
+        run: |
+          cat > gate.py <<'PY'
+          import os, random
+          from datetime import date, datetime, timedelta, timezone
+          START = date(2026, 12, 27)   # a Sunday: check 1 of cycle 1
+          TIMES = [17 + round(k * 1440 / 14) for k in range(14)]
+          def arrangement(block):      # block = which run of 28 cycles we are in
+              order = [p for d in range(7) for p in (d, d + 7)]
+              if block:
+                  random.Random(block).shuffle(order)
+              return [sorted(order[2 * d:2 * d + 2]) for d in range(7)]
+          def due(cron, now):
+              minute, hour = map(int, cron.split()[:2])
+              at = hour * 60 + minute
+              day = now.date()
+              if now.hour * 60 + now.minute < at:   # GitHub started it late, past midnight
+                  day -= timedelta(days=1)
+              n = (day - START).days
+              if n < 0:
+                  return False
+              return TIMES.index(at) in arrangement(n // 196)[n % 7]
+          if __name__ == "__main__":
+              cron = os.environ.get("CRON", "")
+              go = not cron or due(cron, datetime.now(timezone.utc))
+              print("due now" if go else "not this point's day")
+              with open(os.environ["GITHUB_OUTPUT"], "a") as f:
+                  f.write(f"go={'yes' if go else 'no'}\n")
+          PY
+          python3 gate.py
       - name: Ask the database a few read-only questions
+        if: steps.gate.outputs.go == 'yes'
         env:
           URL: https://tsbazrbdkojzhnglakcv.supabase.co
           KEY: sb_publishable_vh7FTPtBkkg-RKyePDgfeA_nqIc-8py # public key, not a secret
